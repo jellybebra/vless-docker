@@ -112,6 +112,25 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(headers["profile-title"].split(":", 1)[1]), b"Happ")
         self.assertEqual(Upstream.calls, ["/sub/sample-token", "/sub/sample-token"])
 
+    def test_russian_dns_is_independent_of_proxy_only_in_split_profile(self):
+        _, _, body = self.get()
+        split, full = json.loads(body)
+        domestic, system, remote = split["dns"]["servers"]
+        self.assertEqual(full["dns"]["servers"], [remote])
+        self.assertEqual(remote, "https://1.1.1.1/dns-query")
+        self.assertEqual(domestic["address"], "77.88.8.8")
+        self.assertEqual(system["address"], "localhost")
+        self.assertEqual(system["domains"], domestic["domains"])
+        self.assertTrue(domestic["skipFallback"] and system["skipFallback"])
+        self.assertTrue(split["dns"]["disableFallbackIfMatch"])
+        resolver_route, interceptor, direct_sites = split["routing"]["rules"][:3]
+        self.assertEqual(resolver_route["inboundTag"], [domestic["tag"]])
+        self.assertEqual(resolver_route["outboundTag"], "direct")
+        self.assertEqual((interceptor["port"], interceptor["outboundTag"]), ("53", "dns-out"))
+        russian_sites = {"geosite:category-ru", "geosite:tld-ru", "geosite:ru-available-only-inside"}
+        self.assertEqual(set(domestic["domains"]), russian_sites)
+        self.assertTrue(russian_sites.issubset(direct_sites["domain"]))
+
     def test_retired_trial_refreshes_to_ordinary_profiles(self):
         status, headers, body = self.get()
         trial_status, trial_headers, trial_body = self.get("/happ/sample-token/youtube-fast")

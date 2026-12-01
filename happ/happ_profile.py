@@ -150,10 +150,20 @@ def build(subscription, port=10808, *, mode="selective"):
         if mode != "all":
             direct_sites += PINTEREST
         direct_ips = ["geoip:private"]
+        rules = []
         if mode == "all-except-ru":
             direct_sites += RU_DIRECT_SITES
             direct_ips += RU_DIRECT_IP
-        rules = [
+            config["dns"]["servers"] = [
+                {"address": base["DomesticDNSIP"], "domains": RU_DIRECT_SITES,
+                 "tag": "ru-dns", "skipFallback": True, "timeoutMs": 1500},
+                {"address": "localhost", "domains": RU_DIRECT_SITES, "skipFallback": True},
+                *config["dns"]["servers"],
+            ]
+            config["dns"]["disableFallbackIfMatch"] = True
+            # The resolver's own UDP/53 traffic must bypass the client DNS interceptor.
+            rules.append(rule("direct", inboundTag=["ru-dns"]))
+        rules += [
             rule("dns-out", port="53", network="tcp,udp"),
             rule("direct", domain=direct_sites),
             rule("direct", ip=direct_ips),
