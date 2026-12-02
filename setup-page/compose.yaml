@@ -1,0 +1,45 @@
+services:
+  setup:
+    build: .
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      SETUP_PUBLIC_URL: https://${SETUP_DOMAIN:?}
+      SETUP_UPSTREAM_URL: http://vless:2096
+      SETUP_UPSTREAM_HOST: ${SETUP_UPSTREAM_HOST:?}
+      SETUP_HAPP_URL: http://happ-setup:8081
+      SETUP_APK_PATH: /downloads/Happ.apk
+      SETUP_LISTEN: ":8080"
+    volumes:
+      - ./downloads:/downloads:ro
+    networks: [traefik-public]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=traefik-public
+      - traefik.http.routers.vpn-setup.rule=Host(`${SETUP_DOMAIN:?}`)
+      - traefik.http.routers.vpn-setup.entrypoints=websecure
+      - traefik.http.routers.vpn-setup.tls.certresolver=le-http
+      - traefik.http.routers.vpn-setup.middlewares=vpn-setup-limit
+      - traefik.http.middlewares.vpn-setup-limit.ratelimit.average=120
+      - traefik.http.middlewares.vpn-setup-limit.ratelimit.period=1m
+      - traefik.http.middlewares.vpn-setup-limit.ratelimit.burst=30
+      - traefik.http.services.vpn-setup.loadbalancer.server.port=8080
+  happ-setup:
+    build: ${HAPP_BUILD_CONTEXT:-../happ}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HAPP_SUB_BASE_URL: http://vless:2096/sub/
+      HAPP_SUB_HOST: ${SETUP_UPSTREAM_HOST:?}
+      HAPP_IP_ENDPOINT: "1"
+    networks: [traefik-public]
+    labels:
+      - traefik.enable=false
+networks:
+  traefik-public:
+    external: true

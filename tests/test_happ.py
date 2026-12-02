@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "happ"))
-from server import Server, MAX_SUBSCRIPTION_BYTES, MAX_PROFILES
+from server import Server, MAX_SUBSCRIPTION_BYTES, MAX_PROFILES, convert, routing_header
 
 EXPECTED_NAMES = ["Всё, кроме РФ", "Всё"]
 
@@ -63,6 +63,20 @@ class SubscriptionTests(unittest.TestCase):
             server.server_close()
         for thread in cls.threads:
             thread.join()
+
+    def test_setup_ip_profiles(self):
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.15", 443))]
+        with patch("socket.getaddrinfo", return_value=found):
+            profiles = json.loads(convert(uri().encode(), ip_endpoint=True))
+        self.assertEqual(len(profiles), 2)
+        for profile in profiles:
+            proxy = next(item for item in profile["outbounds"] if item["tag"] == "proxy")
+            self.assertEqual(proxy["settings"]["vnext"][0]["address"], "192.0.2.15")
+            self.assertEqual(proxy["streamSettings"]["realitySettings"]["serverName"], "example.com")
+            self.assertIn("https://8.8.8.8/dns-query", profile["dns"]["servers"])
+            self.assertNotIn("1.1.1.1", json.dumps(profile["dns"]))
+        routing = json.loads(base64.b64decode(routing_header(True).split("onadd/")[1]))
+        self.assertEqual(routing["RemoteDNSIP"], "8.8.8.8")
 
     def setUp(self):
         Upstream.body = uri().encode()
