@@ -1,6 +1,7 @@
 """The Happ routing profile validated on iPhone; credentials come from 3x-ui."""
 
 import base64
+import ipaddress
 import json
 from pathlib import Path
 import socket
@@ -53,7 +54,7 @@ DISCORD = ["domain:" + d for d in (
 )] + ["full:discord-attachments-uploads-prd.storage.googleapis.com"]
 
 
-def vless_outbound(subscription):
+def vless_outbound(subscription, *, ip_endpoint=False):
     text = subscription.strip()
     if not text.startswith("vless://"):
         text = base64.b64decode(text + "=" * (-len(text) % 4)).decode()
@@ -69,11 +70,15 @@ def vless_outbound(subscription):
     if not uri.hostname or not uri.port or not value("pbk") or not value("sni"):
         raise ValueError("Missing server, port, REALITY public key or SNI.")
     # A static bootstrap prevents the VLESS endpoint needing its own tunneled DNS.
-    addresses = socket.getaddrinfo(uri.hostname, uri.port, socket.AF_INET, socket.SOCK_STREAM)
-    host_ip = addresses[0][4][0]
+    try:
+        host_ip = str(ipaddress.ip_address(uri.hostname))
+    except ValueError:
+        addresses = socket.getaddrinfo(uri.hostname, uri.port, type=socket.SOCK_STREAM)
+        host_ip = next((address[4][0] for address in addresses if address[0] == socket.AF_INET),
+                       addresses[0][4][0])
     outbound = {
         "tag": "proxy", "protocol": "vless",
-        "settings": {"vnext": [{"address": uri.hostname, "port": uri.port,
+        "settings": {"vnext": [{"address": host_ip if ip_endpoint else uri.hostname, "port": uri.port,
             "users": [{"id": user_id, "encryption": "none", "flow": value("flow")}]}]},
         "streamSettings": {
             "network": "tcp", "security": "reality",
@@ -84,18 +89,19 @@ def vless_outbound(subscription):
             },
         },
     }
-    return outbound, {uri.hostname: host_ip}
+    return outbound, {} if ip_endpoint else {uri.hostname: host_ip}
 
 
-def build(subscription, port=10808, *, mode="selective"):
+def build(subscription, port=10808, *, mode="selective", ip_endpoint=False):
     name = PROFILE_NAMES[mode]
     base = json.loads(Path(__file__).with_name("routing.json").read_text())
-    proxy, hosts = vless_outbound(subscription)
+    proxy, hosts = vless_outbound(subscription, ip_endpoint=ip_endpoint)
+    remote_dns = "8.8.8.8" if ip_endpoint else "1.1.1.1"
     rule = lambda tag, **fields: {"type": "field", **fields, "outboundTag": tag}
     config = {
         "remarks": name,
         "log": {"loglevel": "warning"},
-        "dns": {"hosts": hosts, "servers": ["https://1.1.1.1/dns-query"],
+        "dns": {"hosts": hosts, "servers": [f"https://{remote_dns}/dns-query"],
                 "queryStrategy": "UseIPv4"},
         "inbounds": [{
             "tag": "socks", "listen": "127.0.0.1", "port": port,
@@ -130,7 +136,7 @@ def build(subscription, port=10808, *, mode="selective"):
             # IP-only Discord voice traffic cannot be matched by domain.
             # These ranges also affect other apps using the same UDP ports.
             rule("proxy", network="udp", port="19294-19344,50000-65535"),
-            rule("proxy", ip=["1.1.1.1"] + base["ProxyIp"]),
+            rule("proxy", ip=[remote_dns] + base["ProxyIp"]),
             rule("proxy", domain=base["ProxySites"]),
             rule("direct", network="tcp,udp"),
         ]},

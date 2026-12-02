@@ -31,15 +31,16 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def routing_header():
+def routing_header(ip_endpoint=False):
+    remote_dns = "8.8.8.8" if ip_endpoint else "1.1.1.1"
     routing = json.loads(Path(__file__).with_name("routing.json").read_text())
     routing.update({
-        "Name": "Happ", "UseChunkFiles": "true",
+        "Name": "Happ IP" if ip_endpoint else "Happ", "UseChunkFiles": "true",
         # Refresh existing installations and retain geo categories for all
         # JSON variants when Happ creates its memory-saving truncated files.
         "LastUpdated": "1794145784",
-        "RemoteDNSType": "DoH", "RemoteDNSDomain": "https://1.1.1.1/dns-query",
-        "RemoteDNSIP": "1.1.1.1",
+        "RemoteDNSType": "DoH", "RemoteDNSDomain": f"https://{remote_dns}/dns-query",
+        "RemoteDNSIP": remote_dns,
     })
     routing["DirectSites"] += RU_DIRECT_SITES + PINTEREST
     routing["DirectIp"] += RU_DIRECT_IP
@@ -47,7 +48,7 @@ def routing_header():
     return "happ://routing/onadd/" + encoded
 
 
-def convert(body, *, debug=False):
+def convert(body, *, debug=False, ip_endpoint=False):
     try:
         text = body.decode("utf-8-sig").strip()
         if not text.startswith("vless://"):
@@ -63,7 +64,7 @@ def convert(body, *, debug=False):
             label = urllib.parse.unquote(urllib.parse.urlsplit(link).fragment)
             label = " ".join(label.split())[:100]
             for mode in SUBSCRIPTION_MODES:
-                profile = build(link, mode=mode)
+                profile = build(link, mode=mode, ip_endpoint=ip_endpoint)
                 if debug:
                     # JSON subscriptions carry their own core log level. Make
                     # diagnostics explicit instead of relying on an app toggle.
@@ -82,7 +83,7 @@ def convert(body, *, debug=False):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, upstream, timeout=10, upstream_host=""):
+    def __init__(self, address, upstream, timeout=10, upstream_host="", ip_endpoint=False):
         parsed = urllib.parse.urlsplit(upstream)
         if (parsed.scheme not in ("http", "https") or not parsed.hostname
                 or parsed.username or parsed.password or parsed.query or parsed.fragment):
@@ -92,7 +93,8 @@ class Server(ThreadingHTTPServer):
             raise ValueError("Invalid HAPP_SUB_HOST")
         self.upstream_host = upstream_host
         self.upstream_timeout = timeout
-        self.routing = routing_header()
+        self.ip_endpoint = ip_endpoint
+        self.routing = routing_header(ip_endpoint)
         # No ambient HTTP_PROXY and no redirects to other subscription providers.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirects())
         self.slots = threading.BoundedSemaphore(32)
@@ -173,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(body) > MAX_SUBSCRIPTION_BYTES:
                 self.respond(502, b"Subscription too large\n")
                 return
-            converted = convert(body, debug=debug)
+            converted = convert(body, debug=debug, ip_endpoint=self.server.ip_endpoint)
         except urllib.error.HTTPError as error:
             status = error.code if error.code in (401, 403, 404, 410, 429) else 502
             error.close()
@@ -196,6 +198,7 @@ if __name__ == "__main__":
     server = Server((os.environ.get("HAPP_BIND", "0.0.0.0"),
                      int(os.environ.get("HAPP_PORT", "8081"))),
                     os.environ.get("HAPP_SUB_BASE_URL", "http://vless:2096/sub/"),
-                    upstream_host=os.environ.get("HAPP_SUB_HOST", ""))
+                    upstream_host=os.environ.get("HAPP_SUB_HOST", ""),
+                    ip_endpoint=os.environ.get("HAPP_IP_ENDPOINT") == "1")
     print("Happ subscription service started", flush=True)
     server.serve_forever()
