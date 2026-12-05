@@ -294,11 +294,44 @@ build_stream_settings() {
     }'
 }
 
+# Resolve once, when provisioning the inbound. Subscriptions then use 3x-ui's
+# stored share address even when DNS is unavailable on the client.
+subscription_ip() {
+  python3 - "${VLESS_PUBLIC_IP:-}" "$SELF_SNI_DOMAIN" <<'PYTHON'
+import ipaddress
+import socket
+import sys
+
+override, domain = sys.argv[1:]
+if override:
+    try:
+        address = ipaddress.ip_address(override)
+    except ValueError:
+        sys.exit("VLESS_PUBLIC_IP must be an IPv4 or IPv6 address without a port.")
+else:
+    try:
+        records = socket.getaddrinfo(domain, 443, type=socket.SOCK_STREAM)
+    except socket.gaierror as err:
+        sys.exit(f"Cannot resolve {domain}: {err}. Set VLESS_PUBLIC_IP in .env.")
+    addresses = {ipaddress.ip_address(record[4][0]) for record in records}
+    ipv4 = {address for address in addresses if address.version == 4}
+    candidates = ipv4 or addresses
+    if len(candidates) != 1:
+        sys.exit(f"Cannot choose one IP for {domain}. Set VLESS_PUBLIC_IP in .env.")
+    address = candidates.pop()
+
+if address.is_unspecified or address.is_multicast or "%" in str(address):
+    sys.exit("VLESS_PUBLIC_IP must be a server address reachable by clients.")
+print(address)
+PYTHON
+}
+
 panel_add_inbound() {
   local enable="$1"
   local settings="$2"
   local stream_settings="$3"
   local sniffing="$4"
+  local share_ip="$5"
   local payload=(
     --data-urlencode "up=0" \
     --data-urlencode "down=0" \
@@ -308,6 +341,8 @@ panel_add_inbound() {
     --data-urlencode "expiryTime=0" \
     --data-urlencode "listen=" \
     --data-urlencode "port=443" \
+    --data-urlencode "shareAddrStrategy=custom" \
+    --data-urlencode "shareAddr=${share_ip}" \
     --data-urlencode "protocol=vless" \
     --data-urlencode "settings=${settings}" \
     --data-urlencode "streamSettings=${stream_settings}" \
@@ -495,6 +530,42 @@ ensure_subscription_urls() {
   log "Subscription JSON Reverse Proxy URI: ${desired_subjson_uri}"
 }
 
+ensure_default_inbound() {
+  local inbounds share_ip
+  inbounds="$(api_get "/panel/api/inbounds/list/slim")"
+  ensure_success "${inbounds}" "list inbounds"
+  if jq -e 'any(.obj[]; (.nodeId // 0) == 0 and .port == 443 and .protocol == "vless")' >/dev/null <<<"$inbounds"; then
+    log "Keeping existing VLESS inbound on port 443."
+    return 0
+  fi
+
+  share_ip="$(subscription_ip)"
+  log "Creating Reality inbound on port 443..."
+  local keys_resp priv_key pub_key short_id client_id email sub_id settings stream sniffing
+
+  keys_resp="$(panel_get_new_x25519)"
+  ensure_success "${keys_resp}" "getNewX25519Cert"
+  priv_key="$(jq -r '.obj.privateKey' <<<"${keys_resp}")"
+  pub_key="$(jq -r '.obj.publicKey' <<<"${keys_resp}")"
+
+  short_id="$(openssl rand -hex 8)"
+  client_id="$(generate_uuid)"
+  email="client-$(openssl rand -hex 4)"
+  sub_id="$(openssl rand -hex 16)"
+
+  settings="$(build_default_client_settings "${client_id}" "${email}" "${sub_id}")"
+  stream="$(build_stream_settings "${REALITY_DEST}" "${SELF_SNI_DOMAIN}" "${REALITY_XVER}" "${priv_key}" "${pub_key}" "${short_id}")"
+  sniffing="$(build_default_sniffing)"
+
+  local add_inbound_resp
+  add_inbound_resp="$(panel_add_inbound true "${settings}" "${stream}" "${sniffing}" "${share_ip}")"
+  if ! response_is_success "${add_inbound_resp}"; then
+    log "ERROR: Failed to create the VLESS inbound on port 443." >&2
+    return 1
+  fi
+  log "Created Reality inbound on port 443 with subscription IP ${share_ip}."
+}
+
 main() {
   if [[ "${1:-}" == "--routing-only" ]]; then
     # Existing deployment: no credential reset, subscription changes or new inbounds.
@@ -536,30 +607,7 @@ main() {
   ensure_subscription_urls
   ensure_outbound_configuration
 
-  log "Creating Reality inbound on port 443..."
-  local keys_resp priv_key pub_key short_id client_id email sub_id settings stream sniffing
-
-  keys_resp="$(panel_get_new_x25519)"
-  ensure_success "${keys_resp}" "getNewX25519Cert"
-  priv_key="$(jq -r '.obj.privateKey' <<<"${keys_resp}")"
-  pub_key="$(jq -r '.obj.publicKey' <<<"${keys_resp}")"
-  
-  short_id="$(openssl rand -hex 8)"
-  client_id="$(generate_uuid)"
-  email="client-$(openssl rand -hex 4)"
-  sub_id="$(openssl rand -hex 16)"
-  
-  settings="$(build_default_client_settings "${client_id}" "${email}" "${sub_id}")"
-  stream="$(build_stream_settings "${REALITY_DEST}" "${SELF_SNI_DOMAIN}" "${REALITY_XVER}" "${priv_key}" "${pub_key}" "${short_id}")"
-  sniffing="$(build_default_sniffing)"
-  
-  local add_inbound_resp
-  add_inbound_resp="$(panel_add_inbound true "${settings}" "${stream}" "${sniffing}" || true)"
-  if response_is_success "${add_inbound_resp}"; then
-    log "Reality inbound on port 443 created successfully."
-  else
-    log "Reality inbound on port 443 creation skipped or failed (it might already exist)."
-  fi
+  ensure_default_inbound
 
   log "Restarting container to apply all settings..."
   docker compose restart vless
