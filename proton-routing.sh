@@ -112,7 +112,9 @@ build_task_routing() {
     # Preserve custom rules; replace only the rules managed by this provisioner.
     [.routing.rules[]? | select(. as $rule |
       ($base | index($rule)) == null and ($old_fallbacks | index($rule)) == null and
-      .outboundTag != "proton-openai")
+      .outboundTag != "proton-openai" and
+      ((.outboundTag == "direct" and
+        (.ruleTag | IN("chatgpt-direct-dns", "chatgpt-direct-domains", "chatgpt-direct-voice"))) | not))
     ] as $custom |
     .outbounds = ([.outbounds[]? | select(.tag != "proton-openai")] +
       (if $proton == null then [] else [$proton | del(.protonDNS)] end)) |
@@ -124,7 +126,7 @@ build_task_routing() {
     if .dns != null or $proton != null then
       .dns = (.dns // {}) |
       .dns.servers = ([.dns.servers[]? | select(
-        if type == "object" then .tag != "proton-openai-dns" else true end)]) |
+        if type == "object" then (.tag | IN("proton-openai-dns", "chatgpt-direct-dns") | not) else true end)]) |
       if $proton != null then
         .dns.servers = ([$proton.protonDNS[] | select(contains(":") | not) |
           {address:., domains:$openai_domains, skipFallback:true, finalQuery:true,
