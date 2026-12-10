@@ -103,6 +103,16 @@ jq -e --slurpfile discord discord-direct-routing.json '
 ' <<< "$discord_warp" >/dev/null
 [[ "$discord_warp" == "$(build_task_routing "$discord_warp" "$proton" warp)" ]]
 
+# Upgrading an existing panel removes the retired ChatGPT bypass.
+legacy="$(jq '.dns.servers += [{tag:"chatgpt-direct-dns", address:"1.1.1.1"}] |
+  .routing.rules += [
+    {type:"field",ruleTag:"chatgpt-direct-dns",inboundTag:["chatgpt-direct-dns"],outboundTag:"direct"},
+    {type:"field",ruleTag:"chatgpt-direct-domains",domain:["domain:openai.com"],outboundTag:"direct"},
+    {type:"field",ruleTag:"chatgpt-direct-voice",network:"udp",port:"3478",ip:["192.0.2.1"],outboundTag:"direct"}
+  ]' <<< "$discord_base")"
+[[ "$(build_task_routing "$legacy" null warp)" == "$(build_task_routing "$discord_base" null warp)" ]]
+[[ "$(build_task_routing "$legacy" "$proton" warp)" == "$discord_warp" ]]
+
 # Check the actual version of Xray bundled with the project's pinned image.
 if [[ -x /app/bin/xray-linux-amd64 ]]; then
   jq '.api = {tag:"api", services:["HandlerService"]} |

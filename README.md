@@ -34,7 +34,7 @@ only**. [Стек VLESS](docker-compose.yml) · [Traefik для REALITY](traefik
 
 | Назначение | Почему выделено отдельное правило |
 | --- | --- |
-| OpenAI | Опциональный Proton меняет регион выхода только для выбранного трафика. Веб-запросы можно узнать по домену, голосовой UDP — по IP и порту. Общие платёжные и CDN-домены могут затрагивать другие приложения. [Правила](openai-routing.json) · [Настройка Proton](proton-routing.sh) |
+| OpenAI | При включённом WARP и пустом `PROTON_WG_CONFIG` веб и голос ChatGPT используют общий выход WARP. Режим `--routing-only` удаляет прежние правила `chatgpt-direct-*` и выделенный DNS для них. Опциональный Proton задаёт отдельный выход по доменам и голосовым IP. [Правила](openai-routing.json) · [Настройка Proton](proton-routing.sh) |
 | Telegram | При зависании медиа через WARP сервер может выходить напрямую. MTProto подключается к IP дата-центра, поэтому одного списка доменов недостаточно. [Правила Telegram](telegram-direct-routing.json) |
 | Discord | Голос подключается к IP, полученному от Discord. Правило UDP охватывает других получателей на тех же портах. [Правила Discord](discord-direct-routing.json) |
 | Gemini и AI Studio | Прямой выход применяется к выбранным сервисам Google. Смена маршрута для всей категории Google затронула бы чужой трафик. [Правило Gemini](gemini-direct-routing.json) |
