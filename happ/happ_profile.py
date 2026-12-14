@@ -92,12 +92,64 @@ def vless_outbound(subscription, *, ip_endpoint=False):
     return outbound, {} if ip_endpoint else {uri.hostname: host_ip}
 
 
+REMOTE_DNS = ("1.1.1.1", "8.8.8.8")
+
+
+def rule(tag, **fields):
+    return {"type": "field", **fields, "outboundTag": tag}
+
+
+def profile_policy(mode, base):
+    """Subscription DNS and routes, independent of server credentials."""
+    dns = {"servers": [
+        {"address": f"https://{ip}/dns-query", "tag": "remote-dns", "timeoutMs": 1800}
+        for ip in REMOTE_DNS
+    ]}
+    direct_sites = ["geosite:private"]
+    if mode != "all":
+        direct_sites += PINTEREST
+    direct_ips = ["geoip:private"]
+    rules = []
+    if mode == "all-except-ru":
+        direct_sites += RU_DIRECT_SITES
+        direct_ips += RU_DIRECT_IP
+        dns["servers"] = [
+            {"address": base["DomesticDNSIP"], "domains": RU_DIRECT_SITES,
+             "tag": "ru-dns", "skipFallback": True, "timeoutMs": 1500},
+            {"address": "localhost", "domains": RU_DIRECT_SITES, "skipFallback": True},
+            *dns["servers"],
+        ]
+        dns["disableFallbackIfMatch"] = True
+        # The resolver's own UDP/53 traffic must bypass the client DNS interceptor.
+        rules.append(rule("direct", inboundTag=["ru-dns"]))
+    rules += [
+        rule("dns-out", port="53", network="tcp,udp"),
+        rule("proxy", inboundTag=["remote-dns"]),
+        rule("direct", domain=direct_sites),
+        rule("direct", ip=direct_ips),
+    ]
+    if mode == "all-except-ru-youtube":
+        rules += [
+            # Apply YouTube handling before Russia's IP exceptions: Google
+            # video caches may be located in Russia. Private IPs stay direct.
+            rule("block", domain=YOUTUBE, network="udp", port="443"),
+            rule("youtube-dpi", domain=YOUTUBE, network="tcp"),
+            rule("direct", domain=RU_DIRECT_SITES),
+            # IP-only QUIC to Russian Google caches must not escape through
+            # geoip:ru when sniffing misses the hostname. Keep private
+            # destinations and recognized Russian domains above this rule.
+            rule("block", network="udp", port="443"),
+            rule("direct", ip=RU_DIRECT_IP),
+        ]
+    rules.append(rule("proxy", network="tcp,udp"))
+    return dns, rules
+
+
 def build(subscription, port=10808, *, mode="selective", ip_endpoint=False):
     name = PROFILE_NAMES[mode]
     base = json.loads(Path(__file__).with_name("routing.json").read_text())
     proxy, hosts = vless_outbound(subscription, ip_endpoint=ip_endpoint)
     remote_dns = "8.8.8.8" if ip_endpoint else "1.1.1.1"
-    rule = lambda tag, **fields: {"type": "field", **fields, "outboundTag": tag}
     config = {
         "remarks": name,
         "log": {"loglevel": "warning"},
@@ -152,42 +204,7 @@ def build(subscription, port=10808, *, mode="selective", ip_endpoint=False):
             out for out in config["outbounds"]
             if out["tag"] in outbound_tags
         ]
-        direct_sites = ["geosite:private"]
-        if mode != "all":
-            direct_sites += PINTEREST
-        direct_ips = ["geoip:private"]
-        rules = []
-        if mode == "all-except-ru":
-            direct_sites += RU_DIRECT_SITES
-            direct_ips += RU_DIRECT_IP
-            config["dns"]["servers"] = [
-                {"address": base["DomesticDNSIP"], "domains": RU_DIRECT_SITES,
-                 "tag": "ru-dns", "skipFallback": True, "timeoutMs": 1500},
-                {"address": "localhost", "domains": RU_DIRECT_SITES, "skipFallback": True},
-                *config["dns"]["servers"],
-            ]
-            config["dns"]["disableFallbackIfMatch"] = True
-            # The resolver's own UDP/53 traffic must bypass the client DNS interceptor.
-            rules.append(rule("direct", inboundTag=["ru-dns"]))
-        rules += [
-            rule("dns-out", port="53", network="tcp,udp"),
-            rule("direct", domain=direct_sites),
-            rule("direct", ip=direct_ips),
-        ]
-        if youtube_direct:
-            rules += [
-                # Apply YouTube handling before Russia's IP exceptions: Google
-                # video caches may be located in Russia. Private IPs stay direct.
-                rule("block", domain=YOUTUBE, network="udp", port="443"),
-                rule("youtube-dpi", domain=YOUTUBE, network="tcp"),
-                rule("direct", domain=RU_DIRECT_SITES),
-                # IP-only QUIC to Russian Google caches must not escape through
-                # geoip:ru when sniffing misses the hostname. Keep private
-                # destinations and recognized Russian domains above this rule.
-                rule("block", network="udp", port="443"),
-                rule("direct", ip=RU_DIRECT_IP),
-            ]
-        rules.append(rule("proxy", network="tcp,udp"))
+        dns, rules = profile_policy(mode, base)
+        config["dns"].update(dns)
         config["routing"] = {"domainStrategy": "IPOnDemand", "rules": rules}
     return config
-

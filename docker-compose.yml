@@ -75,7 +75,10 @@ services:
     build: ./happ
     restart: unless-stopped
     read_only: true
+    volumes:
+      - happ_state:/var/lib/happ
     environment:
+      HAPP_ROUTING_STATE: /var/lib/happ/routing.json
       HAPP_SUB_BASE_URL: ${HAPP_SUB_BASE_URL:-http://vless:2096/sub/}
       HAPP_SUB_HOST: ${SELF_SNI_DOMAIN}
     depends_on:
@@ -93,6 +96,7 @@ services:
       - "traefik.http.services.vless-happ-svc.loadbalancer.server.port=8081"
 
 volumes:
+  happ_state:
   fakesite_data:
   xui_data:
 

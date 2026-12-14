@@ -1,17 +1,19 @@
 """Convert this 3x-ui deployment's /sub/<token> into a Happ JSON subscription."""
 
 import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from happ_profile import build, PINTEREST, RU_DIRECT_SITES, RU_DIRECT_IP
+from happ_profile import build, profile_policy, REMOTE_DNS
 
 MAX_SUBSCRIPTION_BYTES = 1024 * 1024
 MAX_PROFILES = 64
@@ -31,19 +33,56 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def routing_version(routing, state_file):
+    """Keep the same Unix timestamp across restarts and rebuilds of the same policy."""
+    data = json.dumps(routing, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(data).hexdigest()
+    previous = 0
+    try:
+        state = json.loads(state_file.read_text())
+    except FileNotFoundError:
+        pass
+    else:
+        previous = state["timestamp"]
+        if state["digest"] == digest:
+            return previous
+    timestamp = max(int(time.time()), previous + 1)
+    temp = state_file.with_suffix(".tmp")
+    temp.write_text(json.dumps({"digest": digest, "timestamp": timestamp}))
+    temp.replace(state_file)
+    return timestamp
+
+
 def routing_header(ip_endpoint=False):
-    remote_dns = "8.8.8.8" if ip_endpoint else "1.1.1.1"
     routing = json.loads(Path(__file__).with_name("routing.json").read_text())
     routing.update({
         "Name": "Happ IP" if ip_endpoint else "Happ", "UseChunkFiles": "true",
-        # Refresh existing installations and retain geo categories for all
-        # JSON variants when Happ creates its memory-saving truncated files.
-        "LastUpdated": "1794145784",
-        "RemoteDNSType": "DoH", "RemoteDNSDomain": f"https://{remote_dns}/dns-query",
-        "RemoteDNSIP": remote_dns,
+        "RemoteDNSType": "DoH", "RemoteDNSDomain": f"https://{REMOTE_DNS[0]}/dns-query",
+        "RemoteDNSIP": REMOTE_DNS[0], "DnsHosts": {},
     })
-    routing["DirectSites"] += RU_DIRECT_SITES + PINTEREST
-    routing["DirectIp"] += RU_DIRECT_IP
+    # Happ selects Geo chunks from this header, not from individual JSON profiles.
+    # Do not include the retired selective profile's lists from routing.json.
+    lists = {tag + suffix: set() for tag in ("Direct", "Proxy", "Block")
+             for suffix in ("Sites", "Ip")}
+    for mode in SUBSCRIPTION_MODES:
+        dns, rules = profile_policy(mode, routing)
+        for rule in rules:
+            tag = rule["outboundTag"].capitalize()
+            if "domain" in rule:
+                lists[tag + "Sites"].update(rule["domain"])
+            if "ip" in rule:
+                lists[tag + "Ip"].update(rule["ip"])
+        for resolver in dns["servers"]:
+            lists["DirectSites"].update(resolver.get("domains", []))
+    routing.update({name: sorted(values) for name, values in lists.items()})
+    state_file = os.environ.get("HAPP_ROUTING_STATE")
+    if state_file:
+        version = routing_version(routing, Path(state_file))
+    else:
+        # Standalone execution without the Compose state volume.
+        version = max(int(Path(__file__).with_name(name).stat().st_mtime)
+                      for name in ("server.py", "happ_profile.py", "routing.json"))
+    routing["LastUpdated"] = str(version)
     encoded = base64.b64encode(json.dumps(routing, separators=(",", ":")).encode()).decode()
     return "happ://routing/onadd/" + encoded
 
@@ -191,6 +230,8 @@ class Handler(BaseHTTPRequestHandler):
         title = "Happ — диагностика" if debug else "Happ"
         headers["profile-title"] = "base64:" + base64.b64encode(title.encode()).decode()
         headers["routing"] = self.server.routing
+        headers["ping-type"] = "proxy"
+        headers["check-url-via-proxy"] = "https://cp.cloudflare.com/generate_204"
         self.respond(200, converted, "application/json; charset=utf-8", headers)
 
 

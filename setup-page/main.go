@@ -171,7 +171,10 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if isHapp {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		for _, name := range []string{"Routing", "Profile-Title", "Subscription-Userinfo", "Profile-Update-Interval"} {
+		for _, name := range []string{
+			"Routing", "Profile-Title", "Subscription-Userinfo", "Profile-Update-Interval",
+			"Ping-Type", "Check-Url-Via-Proxy",
+		} {
 			if value := resp.Header.Get(name); value != "" {
 				w.Header().Set(name, value)
 			}
