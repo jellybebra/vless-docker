@@ -17,7 +17,7 @@ from happ_profile import build, profile_policy, REMOTE_DNS
 
 MAX_SUBSCRIPTION_BYTES = 1024 * 1024
 MAX_PROFILES = 64
-SUBSCRIPTION_MODES = ("all-except-ru", "all")
+SUBSCRIPTION_MODE = "all-except-ru"
 # Keep the retired trial URL refreshable so installed subscriptions recover
 # the ordinary, working profiles rather than retaining the failed trial.
 TOKEN_PATH = re.compile(r"/happ/([A-Za-z0-9_-]{1,128})(?:/(youtube-fast|debug))?\Z")
@@ -64,16 +64,15 @@ def routing_header(ip_endpoint=False):
     # Do not include the retired selective profile's lists from routing.json.
     lists = {tag + suffix: set() for tag in ("Direct", "Proxy", "Block")
              for suffix in ("Sites", "Ip")}
-    for mode in SUBSCRIPTION_MODES:
-        dns, rules = profile_policy(mode, routing)
-        for rule in rules:
-            tag = rule["outboundTag"].capitalize()
-            if "domain" in rule:
-                lists[tag + "Sites"].update(rule["domain"])
-            if "ip" in rule:
-                lists[tag + "Ip"].update(rule["ip"])
-        for resolver in dns["servers"]:
-            lists["DirectSites"].update(resolver.get("domains", []))
+    dns, rules = profile_policy(SUBSCRIPTION_MODE, routing)
+    for rule in rules:
+        tag = rule["outboundTag"].capitalize()
+        if "domain" in rule:
+            lists[tag + "Sites"].update(rule["domain"])
+        if "ip" in rule:
+            lists[tag + "Ip"].update(rule["ip"])
+    for resolver in dns["servers"]:
+        lists["DirectSites"].update(resolver.get("domains", []))
     routing.update({name: sorted(values) for name, values in lists.items()})
     state_file = os.environ.get("HAPP_ROUTING_STATE")
     if state_file:
@@ -97,22 +96,19 @@ def convert(body, *, debug=False, ip_endpoint=False):
         if not 1 <= len(links) <= MAX_PROFILES:
             raise InvalidSubscription("Invalid server count")
         profiles = []
-        for link in links:
+        for index, link in enumerate(links, start=1):
             if not link.startswith("vless://"):
                 raise InvalidSubscription("Only VLESS TCP REALITY is supported")
             label = urllib.parse.unquote(urllib.parse.urlsplit(link).fragment)
             label = " ".join(label.split())[:100]
-            for mode in SUBSCRIPTION_MODES:
-                profile = build(link, mode=mode, ip_endpoint=ip_endpoint)
-                if debug:
-                    # JSON subscriptions carry their own core log level. Make
-                    # diagnostics explicit instead of relying on an app toggle.
-                    profile["log"].update({"loglevel": "debug", "dnsLog": True})
-                if label:
-                    profile["meta"] = {"serverDescription": label}
-                    if re.match(r"^[🇦-🇿]{2}\s", label):
-                        profile["remarks"] = f"{label} — {profile['remarks']}"
-                profiles.append(profile)
+            profile = build(link, mode=SUBSCRIPTION_MODE, ip_endpoint=ip_endpoint)
+            profile["remarks"] = label or f"Сервер {index}"
+            if label:
+                profile["meta"] = {"serverDescription": label}
+            if debug:
+                # JSON subscriptions carry their own core log level.
+                profile["log"].update({"loglevel": "debug", "dnsLog": True})
+            profiles.append(profile)
         return json.dumps(profiles, ensure_ascii=False, separators=(",", ":")).encode()
     except (ValueError, UnicodeError):
         # Do not include the source body, URI or tokens in exceptions or logs.

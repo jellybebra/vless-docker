@@ -16,7 +16,6 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "happ"))
 from server import Server, MAX_SUBSCRIPTION_BYTES, MAX_PROFILES, convert, routing_header, routing_version
 
-EXPECTED_NAMES = ["Всё, кроме РФ", "Всё"]
 REMOTE_DNS = [
     {"address": f"https://{ip}/dns-query", "tag": "remote-dns", "timeoutMs": 1800}
     for ip in ("1.1.1.1", "8.8.8.8")
@@ -73,12 +72,12 @@ class SubscriptionTests(unittest.TestCase):
         found = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.15", 443))]
         with patch("socket.getaddrinfo", return_value=found):
             profiles = json.loads(convert(uri().encode(), ip_endpoint=True))
-        self.assertEqual(len(profiles), 2)
-        for profile in profiles:
-            proxy = next(item for item in profile["outbounds"] if item["tag"] == "proxy")
-            self.assertEqual(proxy["settings"]["vnext"][0]["address"], "192.0.2.15")
-            self.assertEqual(proxy["streamSettings"]["realitySettings"]["serverName"], "example.com")
-            self.assertEqual(profile["dns"]["servers"][-2:], REMOTE_DNS)
+        profile, = profiles
+        self.assertEqual(profile["remarks"], "Server")
+        proxy = next(item for item in profile["outbounds"] if item["tag"] == "proxy")
+        self.assertEqual(proxy["settings"]["vnext"][0]["address"], "192.0.2.15")
+        self.assertEqual(proxy["streamSettings"]["realitySettings"]["serverName"], "example.com")
+        self.assertEqual(profile["dns"]["servers"][-2:], REMOTE_DNS)
         routing = json.loads(base64.b64decode(routing_header(True).split("onadd/")[1]))
         self.assertEqual(routing["RemoteDNSIP"], "1.1.1.1")
 
@@ -112,13 +111,9 @@ class SubscriptionTests(unittest.TestCase):
             Upstream.body = body
             status, headers, data = self.get()
             self.assertEqual(status, 200)
-            profiles = json.loads(data)
-            self.assertEqual([p["remarks"] for p in profiles], EXPECTED_NAMES)
-            self.assertEqual([p["meta"]["serverDescription"] for p in profiles],
-                             ["Server"] * len(EXPECTED_NAMES))
-            profile = profiles[0]
-            for variant in profiles[1:]:
-                self.assertEqual(variant["outbounds"][1], profile["outbounds"][1])
+            profile, = json.loads(data)
+            self.assertEqual(profile["remarks"], "Server")
+            self.assertEqual(profile["meta"]["serverDescription"], "Server")
             self.assertEqual(profile["outbounds"][1]["settings"]["vnext"][0]["address"], "example.com")
             routing = json.loads(base64.b64decode(headers["routing"].rsplit("/", 1)[1]))
             self.assertEqual(routing["UseChunkFiles"], "true")
@@ -132,17 +127,15 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(headers["profile-title"].split(":", 1)[1]), b"Happ")
         self.assertEqual(Upstream.calls, ["/sub/sample-token", "/sub/sample-token"])
 
-    def test_russian_dns_is_independent_of_proxy_only_in_split_profile(self):
+    def test_russian_dns_is_independent_of_proxy(self):
         _, _, body = self.get()
-        split, full = json.loads(body)
+        split, = json.loads(body)
         domestic, system, *remote = split["dns"]["servers"]
-        self.assertEqual(full["dns"]["servers"], REMOTE_DNS)
         self.assertEqual(remote, REMOTE_DNS)
-        for profile in (split, full):
-            rules = profile["routing"]["rules"]
-            proxy_dns = next(r for r in rules if r.get("inboundTag") == ["remote-dns"])
-            self.assertEqual(proxy_dns["outboundTag"], "proxy")
-            self.assertLess(rules.index(proxy_dns), next(i for i, r in enumerate(rules) if "ip" in r))
+        rules = split["routing"]["rules"]
+        proxy_dns = next(r for r in rules if r.get("inboundTag") == ["remote-dns"])
+        self.assertEqual(proxy_dns["outboundTag"], "proxy")
+        self.assertLess(rules.index(proxy_dns), next(i for i, r in enumerate(rules) if "ip" in r))
         self.assertEqual(domestic["address"], "77.88.8.8")
         self.assertEqual(system["address"], "localhost")
         self.assertEqual(system["domains"], domestic["domains"])
@@ -207,28 +200,33 @@ class SubscriptionTests(unittest.TestCase):
         status, _, second = self.get()
         self.assertEqual(status, 200)
         self.assertNotEqual(first, second)
-        profiles = json.loads(second)
-        self.assertEqual([p["remarks"] for p in profiles], EXPECTED_NAMES * 2)
-        for profile in profiles[:len(EXPECTED_NAMES)]:
-            server = profile["outbounds"][1]["settings"]["vnext"][0]
-            self.assertEqual(server["address"], "new.example.com")
-            self.assertEqual(server["users"][0]["id"], "22222222-2222-4222-8222-222222222222")
-            self.assertEqual(profile["dns"]["hosts"], {"new.example.com": "192.0.2.1"})
-            self.assertEqual(profile["meta"]["serverDescription"], "New")
-        self.assertEqual([p["meta"]["serverDescription"] for p in profiles[len(EXPECTED_NAMES):]],
-                         ["Second"] * len(EXPECTED_NAMES))
-        for profile in profiles[len(EXPECTED_NAMES):]:
-            server = profile["outbounds"][1]["settings"]["vnext"][0]
-            self.assertEqual(server["address"], "example.com")
-            self.assertEqual(server["users"][0]["id"], "11111111-1111-4111-8111-111111111111")
+        new, other = json.loads(second)
+        self.assertEqual([new["remarks"], other["remarks"]], ["New", "Second"])
+        server = new["outbounds"][1]["settings"]["vnext"][0]
+        self.assertEqual(server["address"], "new.example.com")
+        self.assertEqual(server["users"][0]["id"], "22222222-2222-4222-8222-222222222222")
+        self.assertEqual(new["dns"]["hosts"], {"new.example.com": "192.0.2.1"})
+        server = other["outbounds"][1]["settings"]["vnext"][0]
+        self.assertEqual(server["address"], "example.com")
+        self.assertEqual(server["users"][0]["id"], "11111111-1111-4111-8111-111111111111")
 
-    def test_flagged_countries_distinguish_the_same_routing_modes(self):
+    def test_one_split_profile_per_country(self):
         countries = ["🇩🇪 Германия", "🇫🇮 Финляндия"]
         Upstream.body = "\n".join(uri(name=urllib.parse.quote(country)) for country in countries).encode()
-        status, _, body = self.get()
-        self.assertEqual(status, 200)
-        self.assertEqual([p["remarks"] for p in json.loads(body)],
-                         [f"{country} — {mode}" for country in countries for mode in EXPECTED_NAMES])
+        for suffix in ("", "/debug", "/youtube-fast"):
+            with self.subTest(suffix=suffix):
+                status, _, body = self.get("/happ/sample-token" + suffix)
+                self.assertEqual(status, 200)
+                self.assert_country_profiles(json.loads(body), countries)
+        self.assert_country_profiles(json.loads(convert(Upstream.body, ip_endpoint=True)), countries)
+
+    def assert_country_profiles(self, profiles, countries):
+        self.assertEqual([p["remarks"] for p in profiles], countries)
+        for profile in profiles:
+            rules = profile["routing"]["rules"]
+            self.assertTrue(any("geoip:ru" in r.get("ip", []) and r["outboundTag"] == "direct"
+                                for r in rules))
+            self.assertEqual(rules[-1]["outboundTag"], "proxy")
 
     def test_shared_geo_assets_cover_every_variant(self):
         _, headers, body = self.get()
@@ -261,11 +259,11 @@ class SubscriptionTests(unittest.TestCase):
             self.assertGreater(updated, initial)
             self.assertGreater(routing_version(original, path), updated)
 
-    def test_names_stay_exact_without_a_server_label(self):
-        Upstream.body = uri().split("#")[0].encode()
+    def test_unnamed_servers_get_numbered_labels(self):
+        Upstream.body = (uri().split("#")[0] + "\n" + uri(host="new.example.com", name="%20")).encode()
         status, _, body = self.get()
         self.assertEqual(status, 200)
-        self.assertEqual([p["remarks"] for p in json.loads(body)], EXPECTED_NAMES)
+        self.assertEqual([p["remarks"] for p in json.loads(body)], ["Сервер 1", "Сервер 2"])
 
     def test_upstream_domain_restriction_uses_configured_host(self):
         Upstream.required_host = "subscription.example.com"
