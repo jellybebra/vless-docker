@@ -4,6 +4,7 @@ Set XRAY_BIN and XRAY_LOCATION_ASSET to run this optional integration test.
 No packets are forwarded to the Internet and no real credentials are used.
 """
 
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -55,7 +56,22 @@ class XrayRoutingTests(unittest.TestCase):
             ("tcp", "russian-happ-routing-check.com", 443, "direct"),
             ("tcp", "local-happ-routing-check.com", 443, "direct"),
             ("tcp", "foreign-happ-routing-check.com", 443, "proxy"),
-            ("tcp", "cable.auth.com", 443, "proxy"),
+            ("tcp", "cable.auth.com", 443, "direct"),
+            ("tcp", "cable.ua5v.com", 443, "direct"),
+            ("tcp", "app-site-association.cdn-apple.com", 443, "direct"),
+            ("udp", "app-site-association.networking.apple", 443, "direct"),
+            ("tcp", "other.cable.auth.com", 443, "proxy"),
+            ("tcp", "apps.apple.com", 443, "proxy"),
+            ("tcp", "updates.cdn-apple.com", 443, "proxy"),
+            ("tcp", "captive.apple.com", 443, "proxy"),
+            ("tcp", "gql.twitch.tv", 443, "proxy"),
+            ("tcp", "usher.ttvnw.net", 443, "proxy"),
+            ("tcp", "euc13.playlist.ttvnw.net", 443, "proxy"),
+            ("udp", "euc13.playlist.live-video.net", 443, "proxy"),
+            ("tcp", "video-weaver.fra02.hls.ttvnw.net", 443, "proxy"),
+            ("tcp", "video-edge-123.fra02.abs.hls.ttvnw.net", 443, "direct"),
+            ("udp", "video-edge-123.fra02.hls.live-video.net", 443, "direct"),
+            ("tcp", "www.twitch.tv", 443, "proxy"),
         ])
 
     def test_all_routing(self):
@@ -148,7 +164,15 @@ class XrayRoutingTests(unittest.TestCase):
             "local-happ-routing-check.com": "192.168.1.50",
             "foreign-happ-routing-check.com": "93.184.216.34",
             "cable.auth.com": "93.184.216.34",
+            # Playlist routes must win even when the CDN resolves to a Russian IP.
+            "gql.twitch.tv": "77.88.8.8", "usher.ttvnw.net": "77.88.8.8",
+            "euc13.playlist.ttvnw.net": "77.88.8.8", "euc13.playlist.live-video.net": "77.88.8.8",
         })
+        for _, host, _, _ in cases:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                config["dns"]["hosts"].setdefault(host, "93.184.216.34")
         with tempfile.TemporaryDirectory(prefix="happ-xray-") as folder:
             root = Path(folder)
             config_path = root / "config.json"

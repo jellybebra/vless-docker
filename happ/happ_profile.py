@@ -36,6 +36,15 @@ PINTEREST = ["domain:" + d for d in (
     "pinterest.uk", "pinterest.vn", "pinterestmail.com",
 )]
 
+# Keep master and rendition playlists on VLESS, including legacy video-weaver
+# hosts under the same HLS suffixes as the direct segment servers.
+TWITCH_PLAYLISTS = [
+    "full:gql.twitch.tv", "full:usher.ttvnw.net",
+    "domain:playlist.ttvnw.net", "domain:playlist.live-video.net",
+    r"regexp:^video-weaver[.-].*\.hls\.(ttvnw|live-video)\.net$",
+]
+TWITCH_VIDEO = ["domain:hls.ttvnw.net", "domain:hls.live-video.net"]
+
 YOUTUBE = [
     "regexp:(^|\\.)youtube\\.[a-z.]+$",
     *["domain:" + d for d in (
@@ -106,25 +115,31 @@ def profile_policy(mode, base):
         for ip in REMOTE_DNS
     ]}
     direct_sites = ["geosite:private"]
-    if mode != "all":
-        direct_sites += PINTEREST
     direct_ips = ["geoip:private"]
     rules = []
     if mode == "all-except-ru":
-        direct_sites += RU_DIRECT_SITES
+        # DirectSites also contains the exact passkey relay and association hosts.
+        direct_sites = base["DirectSites"] + PINTEREST + RU_DIRECT_SITES + TWITCH_VIDEO
+        direct_dns = RU_DIRECT_SITES + PINTEREST
         direct_ips += RU_DIRECT_IP
         dns["servers"] = [
-            {"address": base["DomesticDNSIP"], "domains": RU_DIRECT_SITES,
+            {"address": base["DomesticDNSIP"], "domains": direct_dns,
              "tag": "ru-dns", "skipFallback": True, "timeoutMs": 1500},
-            {"address": "localhost", "domains": RU_DIRECT_SITES, "skipFallback": True},
+            {"address": "localhost", "domains": direct_dns, "skipFallback": True},
             *dns["servers"],
         ]
         dns["disableFallbackIfMatch"] = True
         # The resolver's own UDP/53 traffic must bypass the client DNS interceptor.
         rules.append(rule("direct", inboundTag=["ru-dns"]))
+    elif mode == "all-except-ru-youtube":
+        direct_sites += PINTEREST
     rules += [
         rule("dns-out", port="53", network="tcp,udp"),
         rule("proxy", inboundTag=["remote-dns"]),
+    ]
+    if mode == "all-except-ru":
+        rules.append(rule("proxy", domain=TWITCH_PLAYLISTS))
+    rules += [
         rule("direct", domain=direct_sites),
         rule("direct", ip=direct_ips),
     ]
