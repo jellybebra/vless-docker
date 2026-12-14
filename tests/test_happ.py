@@ -127,7 +127,7 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(headers["profile-title"].split(":", 1)[1]), b"Happ")
         self.assertEqual(Upstream.calls, ["/sub/sample-token", "/sub/sample-token"])
 
-    def test_russian_dns_is_independent_of_proxy(self):
+    def test_russian_and_pinterest_dns_are_independent_of_proxy(self):
         _, _, body = self.get()
         split, = json.loads(body)
         domestic, system, *remote = split["dns"]["servers"]
@@ -141,13 +141,39 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(system["domains"], domestic["domains"])
         self.assertTrue(domestic["skipFallback"] and system["skipFallback"])
         self.assertTrue(split["dns"]["disableFallbackIfMatch"])
-        resolver_route, interceptor, _, direct_sites = split["routing"]["rules"][:4]
+        resolver_route, interceptor = rules[:2]
+        direct_sites = next(r for r in rules if r["outboundTag"] == "direct" and "domain" in r)
         self.assertEqual(resolver_route["inboundTag"], [domestic["tag"]])
         self.assertEqual(resolver_route["outboundTag"], "direct")
         self.assertEqual((interceptor["port"], interceptor["outboundTag"]), ("53", "dns-out"))
         russian_sites = {"geosite:category-ru", "geosite:tld-ru", "geosite:ru-available-only-inside"}
-        self.assertEqual(set(domestic["domains"]), russian_sites)
-        self.assertTrue(russian_sites.issubset(direct_sites["domain"]))
+        pinterest = {v for v in direct_sites["domain"] if v.startswith("domain:pin")}
+        self.assertTrue({"domain:pin.it", "domain:pinimg.com", "domain:pinterest.com"} <= pinterest)
+        self.assertEqual(set(domestic["domains"]), russian_sites | pinterest)
+        self.assertTrue(set(domestic["domains"]).issubset(direct_sites["domain"]))
+
+    def test_passkey_and_twitch_routes_in_both_subscriptions(self):
+        passkeys = {"full:cable.auth.com", "full:cable.ua5v.com",
+                    "full:app-site-association.cdn-apple.com",
+                    "full:app-site-association.networking.apple"}
+        for ip_endpoint in (False, True):
+            profile, = json.loads(convert(uri().encode(), ip_endpoint=ip_endpoint))
+            self.assertTrue(profile["inbounds"][0]["sniffing"]["routeOnly"])
+            rules = profile["routing"]["rules"]
+            playlists = next(r for r in rules if "full:usher.ttvnw.net" in r.get("domain", []))
+            direct = next(r for r in rules if "domain:hls.ttvnw.net" in r.get("domain", []))
+            self.assertEqual(playlists["outboundTag"], "proxy")
+            self.assertEqual(direct["outboundTag"], "direct")
+            self.assertLess(rules.index(playlists), rules.index(direct))
+            self.assertLess(rules.index(direct), next(i for i, r in enumerate(rules) if "ip" in r))
+            self.assertTrue(passkeys.issubset(direct["domain"]))
+            self.assertIn("domain:hls.live-video.net", direct["domain"])
+            self.assertNotIn("domain:apple.com", direct["domain"])
+            self.assertNotIn("domain:twitch.tv", direct["domain"])
+            self.assertNotIn("domain:ttvnw.net", direct["domain"])
+            routing = json.loads(base64.b64decode(routing_header(ip_endpoint).split("onadd/")[1]))
+            self.assertTrue(passkeys.issubset(routing["DirectSites"]))
+            self.assertIn("domain:playlist.ttvnw.net", routing["ProxySites"])
 
     def test_retired_trial_refreshes_to_ordinary_profiles(self):
         status, headers, body = self.get()
@@ -239,7 +265,8 @@ class SubscriptionTests(unittest.TestCase):
         required = set()
         for profile in json.loads(body):
             for resolver in profile["dns"]["servers"]:
-                required.update(resolver.get("domains", []))
+                required.update(v for v in resolver.get("domains", [])
+                                if v.startswith(("geosite:", "geoip:")))
             for rule in profile["routing"]["rules"]:
                 for value in rule.get("domain", []) + rule.get("ip", []):
                     if value.startswith(("geosite:", "geoip:")):
