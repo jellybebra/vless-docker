@@ -19,6 +19,16 @@ RU_DIRECT_SITES = [
 ]
 RU_DIRECT_IP = ["geoip:ru"]
 
+# Apple lists store content and software update endpoints separately from
+# Apple Account and iCloud: https://support.apple.com/101555
+APP_STORE = ["domain:apps.apple.com", "domain:itunes.apple.com", "domain:mzstatic.com"]
+IOS_UPDATES = ["full:" + host for host in (
+    "appldnld.apple.com", "gdmf.apple.com", "gg.apple.com", "gs.apple.com",
+    "mesu.apple.com", "updates.cdn-apple.com", "updates-http.cdn-apple.com",
+    "xp.apple.com", "gdmf-ados.apple.com", "gsra.apple.com",
+)]
+APPLE_CAPTIVE = "full:captive.apple.com"
+
 # Happ's bundled geosite.dat may omit PINTEREST. Keep its domain suffixes
 # explicit so every generated profile can start with those assets.
 PINTEREST = ["domain:" + d for d in (
@@ -118,14 +128,15 @@ def profile_policy(mode, base):
     direct_ips = ["geoip:private"]
     rules = []
     if mode == "all-except-ru":
-        # DirectSites also contains the exact passkey relay and association hosts.
-        direct_sites = base["DirectSites"] + PINTEREST + RU_DIRECT_SITES + TWITCH_VIDEO
-        direct_dns = RU_DIRECT_SITES + PINTEREST
+        direct_dns = RU_DIRECT_SITES + PINTEREST + APP_STORE + IOS_UPDATES
+        # A Wi-Fi login portal may need the network's own DNS before Internet access.
+        system_dns = direct_dns + [APPLE_CAPTIVE]
+        direct_sites = base["DirectSites"] + system_dns + TWITCH_VIDEO
         direct_ips += RU_DIRECT_IP
         dns["servers"] = [
             {"address": base["DomesticDNSIP"], "domains": direct_dns,
              "tag": "ru-dns", "skipFallback": True, "timeoutMs": 1500},
-            {"address": "localhost", "domains": direct_dns, "skipFallback": True},
+            {"address": "localhost", "domains": system_dns, "skipFallback": True},
             *dns["servers"],
         ]
         dns["disableFallbackIfMatch"] = True

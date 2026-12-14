@@ -127,7 +127,7 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(base64.b64decode(headers["profile-title"].split(":", 1)[1]), b"Happ")
         self.assertEqual(Upstream.calls, ["/sub/sample-token", "/sub/sample-token"])
 
-    def test_russian_and_pinterest_dns_are_independent_of_proxy(self):
+    def test_direct_dns_is_independent_of_proxy(self):
         _, _, body = self.get()
         split, = json.loads(body)
         domestic, system, *remote = split["dns"]["servers"]
@@ -138,7 +138,7 @@ class SubscriptionTests(unittest.TestCase):
         self.assertLess(rules.index(proxy_dns), next(i for i, r in enumerate(rules) if "ip" in r))
         self.assertEqual(domestic["address"], "77.88.8.8")
         self.assertEqual(system["address"], "localhost")
-        self.assertEqual(system["domains"], domestic["domains"])
+        self.assertEqual(set(system["domains"]), set(domestic["domains"]) | {"full:captive.apple.com"})
         self.assertTrue(domestic["skipFallback"] and system["skipFallback"])
         self.assertTrue(split["dns"]["disableFallbackIfMatch"])
         resolver_route, interceptor = rules[:2]
@@ -149,8 +149,30 @@ class SubscriptionTests(unittest.TestCase):
         russian_sites = {"geosite:category-ru", "geosite:tld-ru", "geosite:ru-available-only-inside"}
         pinterest = {v for v in direct_sites["domain"] if v.startswith("domain:pin")}
         self.assertTrue({"domain:pin.it", "domain:pinimg.com", "domain:pinterest.com"} <= pinterest)
-        self.assertEqual(set(domestic["domains"]), russian_sites | pinterest)
-        self.assertTrue(set(domestic["domains"]).issubset(direct_sites["domain"]))
+        self.assertTrue((russian_sites | pinterest).issubset(domestic["domains"]))
+        self.assertTrue(set(system["domains"]).issubset(direct_sites["domain"]))
+
+    def test_apple_routes_and_dns_in_both_subscriptions(self):
+        store = {"domain:apps.apple.com", "domain:itunes.apple.com", "domain:mzstatic.com"}
+        updates = {"full:appldnld.apple.com", "full:gdmf.apple.com", "full:gg.apple.com",
+                   "full:gs.apple.com", "full:mesu.apple.com", "full:updates.cdn-apple.com",
+                   "full:updates-http.cdn-apple.com", "full:xp.apple.com",
+                   "full:gdmf-ados.apple.com", "full:gsra.apple.com"}
+        captive = "full:captive.apple.com"
+        for ip_endpoint in (False, True):
+            profile, = json.loads(convert(uri().encode(), ip_endpoint=ip_endpoint))
+            domestic, system, *remote = profile["dns"]["servers"]
+            self.assertEqual(remote, REMOTE_DNS)
+            self.assertTrue((store | updates).issubset(domestic["domains"]))
+            self.assertNotIn(captive, domestic["domains"])
+            expected = store | updates | {captive}
+            self.assertTrue(expected.issubset(system["domains"]))
+            direct = next(r["domain"] for r in profile["routing"]["rules"]
+                          if "domain" in r and r["outboundTag"] == "direct")
+            self.assertTrue(expected.issubset(direct))
+            self.assertTrue({"domain:apple.com", "domain:cdn-apple.com", "domain:icloud.com"}.isdisjoint(direct))
+            header = json.loads(base64.b64decode(routing_header(ip_endpoint).split("onadd/")[1]))
+            self.assertTrue(expected.issubset(header["DirectSites"]))
 
     def test_passkey_and_twitch_routes_in_both_subscriptions(self):
         passkeys = {"full:cable.auth.com", "full:cable.ua5v.com",
