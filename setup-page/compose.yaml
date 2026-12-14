@@ -31,15 +31,20 @@ services:
     build: ${HAPP_BUILD_CONTEXT:-../happ}
     restart: unless-stopped
     read_only: true
+    volumes:
+      - happ_state:/var/lib/happ
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
+      HAPP_ROUTING_STATE: /var/lib/happ/routing.json
       HAPP_SUB_BASE_URL: http://vless:2096/sub/
       HAPP_SUB_HOST: ${SETUP_UPSTREAM_HOST:?}
       HAPP_IP_ENDPOINT: "1"
     networks: [traefik-public]
     labels:
       - traefik.enable=false
+volumes:
+  happ_state:
 networks:
   traefik-public:
     external: true

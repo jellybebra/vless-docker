@@ -6,6 +6,7 @@ import json
 import socket
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -13,9 +14,13 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "happ"))
-from server import Server, MAX_SUBSCRIPTION_BYTES, MAX_PROFILES, convert, routing_header
+from server import Server, MAX_SUBSCRIPTION_BYTES, MAX_PROFILES, convert, routing_header, routing_version
 
 EXPECTED_NAMES = ["Всё, кроме РФ", "Всё"]
+REMOTE_DNS = [
+    {"address": f"https://{ip}/dns-query", "tag": "remote-dns", "timeoutMs": 1800}
+    for ip in ("1.1.1.1", "8.8.8.8")
+]
 
 
 def uri(client="11111111-1111-4111-8111-111111111111", host="example.com", name="Server"):
@@ -73,10 +78,9 @@ class SubscriptionTests(unittest.TestCase):
             proxy = next(item for item in profile["outbounds"] if item["tag"] == "proxy")
             self.assertEqual(proxy["settings"]["vnext"][0]["address"], "192.0.2.15")
             self.assertEqual(proxy["streamSettings"]["realitySettings"]["serverName"], "example.com")
-            self.assertIn("https://8.8.8.8/dns-query", profile["dns"]["servers"])
-            self.assertNotIn("1.1.1.1", json.dumps(profile["dns"]))
+            self.assertEqual(profile["dns"]["servers"][-2:], REMOTE_DNS)
         routing = json.loads(base64.b64decode(routing_header(True).split("onadd/")[1]))
-        self.assertEqual(routing["RemoteDNSIP"], "8.8.8.8")
+        self.assertEqual(routing["RemoteDNSIP"], "1.1.1.1")
 
     def setUp(self):
         Upstream.body = uri().encode()
@@ -122,6 +126,8 @@ class SubscriptionTests(unittest.TestCase):
             self.assertEqual(routing["RemoteDNSIP"], "1.1.1.1")
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertEqual(headers["profile-update-interval"], "1")
+            self.assertEqual(headers["ping-type"], "proxy")
+            self.assertEqual(headers["check-url-via-proxy"], "https://cp.cloudflare.com/generate_204")
             self.assertEqual(headers.get_content_type(), "application/json")
             self.assertEqual(base64.b64decode(headers["profile-title"].split(":", 1)[1]), b"Happ")
         self.assertEqual(Upstream.calls, ["/sub/sample-token", "/sub/sample-token"])
@@ -129,15 +135,20 @@ class SubscriptionTests(unittest.TestCase):
     def test_russian_dns_is_independent_of_proxy_only_in_split_profile(self):
         _, _, body = self.get()
         split, full = json.loads(body)
-        domestic, system, remote = split["dns"]["servers"]
-        self.assertEqual(full["dns"]["servers"], [remote])
-        self.assertEqual(remote, "https://1.1.1.1/dns-query")
+        domestic, system, *remote = split["dns"]["servers"]
+        self.assertEqual(full["dns"]["servers"], REMOTE_DNS)
+        self.assertEqual(remote, REMOTE_DNS)
+        for profile in (split, full):
+            rules = profile["routing"]["rules"]
+            proxy_dns = next(r for r in rules if r.get("inboundTag") == ["remote-dns"])
+            self.assertEqual(proxy_dns["outboundTag"], "proxy")
+            self.assertLess(rules.index(proxy_dns), next(i for i, r in enumerate(rules) if "ip" in r))
         self.assertEqual(domestic["address"], "77.88.8.8")
         self.assertEqual(system["address"], "localhost")
         self.assertEqual(system["domains"], domestic["domains"])
         self.assertTrue(domestic["skipFallback"] and system["skipFallback"])
         self.assertTrue(split["dns"]["disableFallbackIfMatch"])
-        resolver_route, interceptor, direct_sites = split["routing"]["rules"][:3]
+        resolver_route, interceptor, _, direct_sites = split["routing"]["rules"][:4]
         self.assertEqual(resolver_route["inboundTag"], [domestic["tag"]])
         self.assertEqual(resolver_route["outboundTag"], "direct")
         self.assertEqual((interceptor["port"], interceptor["outboundTag"]), ("53", "dns-out"))
@@ -227,12 +238,28 @@ class SubscriptionTests(unittest.TestCase):
             available.update(routing[field])
         self.assertNotIn("geosite:pinterest", {value.lower() for value in available})
         self.assertIn("domain:pinterest.com", routing["DirectSites"])
+        required = set()
         for profile in json.loads(body):
+            for resolver in profile["dns"]["servers"]:
+                required.update(resolver.get("domains", []))
             for rule in profile["routing"]["rules"]:
                 for value in rule.get("domain", []) + rule.get("ip", []):
                     if value.startswith(("geosite:", "geoip:")):
-                        self.assertIn(value, available)
-        self.assertGreater(int(routing["LastUpdated"]), 0)
+                        required.add(value)
+        self.assertEqual({v for v in available if v.startswith(("geosite:", "geoip:"))}, required)
+        self.assertGreater(int(routing["LastUpdated"]), 1794145784)
+
+    def test_routing_version_changes_only_with_policy(self):
+        with tempfile.TemporaryDirectory() as folder, patch("server.time.time", return_value=1800000000):
+            path = Path(folder) / "routing.json"
+            original = {"DirectIp": ["geoip:private"], "Name": "Happ"}
+            initial = routing_version(original, path)
+            self.assertEqual(initial, 1800000000)
+            with patch("server.time.time", return_value=1800000100):
+                self.assertEqual(routing_version(dict(reversed(original.items())), path), initial)
+            updated = routing_version({**original, "DirectIp": ["geoip:ru"]}, path)
+            self.assertGreater(updated, initial)
+            self.assertGreater(routing_version(original, path), updated)
 
     def test_names_stay_exact_without_a_server_label(self):
         Upstream.body = uri().split("#")[0].encode()
