@@ -1,26 +1,8 @@
 services:
   fakesite:
-    image: nginx:1.31.9-alpine
+    build: ./immich-preview
     restart: unless-stopped
-    volumes:
-      - fakesite_data:/usr/share/nginx/html
-    command:
-      - /bin/sh
-      - -c
-      - |
-        if [ ! -f /usr/share/nginx/html/.site-installed ]; then
-          echo "Downloading fake website templates..."
-          rm -rf /usr/share/nginx/html/*
-          apk add --no-cache git coreutils >/dev/null 2>&1
-          temp_dir=$$(mktemp -d)
-          git clone --depth=1 https://github.com/learning-zone/website-templates.git $$temp_dir >/dev/null 2>&1
-          selected=$$(find $$temp_dir -mindepth 1 -maxdepth 1 -type d | shuf -n 1)
-          cp -a $$selected/. /usr/share/nginx/html/
-          touch /usr/share/nginx/html/.site-installed
-          rm -rf $$temp_dir
-          echo "Fake website successfully installed!"
-        fi
-        exec nginx -g "daemon off;"
+    read_only: true
     networks:
       - traefik-public
     labels:
@@ -30,7 +12,7 @@ services:
       - "traefik.http.routers.fakesite-https.entrypoints=loopback"
       - "traefik.http.routers.fakesite-https.tls=true"
       - "traefik.http.routers.fakesite-https.tls.certresolver=letsencrypt"
-      - "traefik.http.services.fakesite-svc.loadbalancer.server.port=80"
+      - "traefik.http.services.fakesite-svc.loadbalancer.server.port=8080"
 
   vless:
     image: ghcr.io/mhsanaei/3x-ui:3.11.0
@@ -97,7 +79,6 @@ services:
 
 volumes:
   happ_state:
-  fakesite_data:
   xui_data:
 
 networks:
